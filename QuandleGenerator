@@ -1,0 +1,395 @@
+%run solver.ipynb
+if __name__ == "__main__":
+    for i in range(2,8):
+        quandles = generate(i)
+        print("quandles", i," generated")
+        for q in quandles:
+            if invariant(H_HASH_H, q)[0] != invariant(AS_LINK, q)[0]:
+                print("quandle\n", q)
+            #else:
+            #    print("not valid")
+
+#to use: call generate(n) for all non-isomorphic order n quandles
+
+import copy
+from itertools import permutations
+
+
+def correct_table_orientation(T):
+    #essentially rotates the table 90 degrees CCW
+    newT = tuple(tuple(T[i][j] for i in range(len(T))) for j in range(len(T)))
+    return newT
+
+def get_orbits(T):
+    orbits = []
+    rowsNotChecked = list(range(len(T)))
+    #print(rowsNotChecked)
+    rowsToCheck = []
+    currentRow = 0
+    currentOrbit = set()
+    buildingOrbits = True
+    while buildingOrbits:     
+        
+        for i in T[currentRow]:
+            #print("i: ", i)
+            currentOrbit.add(i)
+            if i in rowsNotChecked and i not in rowsToCheck:
+                rowsToCheck.append(i)
+        #print(currentRow)
+        rowsNotChecked.remove(currentRow)
+        rowsToCheck = [i for i in rowsToCheck if i in rowsNotChecked]
+        #print(rowsToCheck)
+        if len(rowsToCheck) != 0:
+            
+            currentRow = rowsToCheck[0]
+        else:
+            orbits.append(list(currentOrbit))
+            if len(rowsNotChecked) == 0:
+                buildingOrbits = False
+            else:
+                currentOrbit = set()
+                currentRow = rowsNotChecked[0]
+    return orbits
+    
+def invert_permutation(column: tuple):
+    #(1,0,2)
+    output = [None] * len(column)
+    for i, ele in enumerate(column):
+        output[ele] = i
+    return tuple(output)
+
+def conjugate_permutation(col1: tuple, col2: tuple):
+    if len(col1) != len(col2):
+        raise ValueError("Somethigns broken in conjugate Permutation")
+    newcolumn = [None] * len(col1)
+    col1inverse = invert_permutation(col1)
+    for i in range(len(col1)):
+        newcolumn[i] = col1[col2[col1inverse[i]]]
+    return tuple(newcolumn)
+
+def get_cycles(col: tuple):
+    loopOpen = True
+    cycles = []
+    seen = []
+    for i in range(len(col)):
+        if i in seen:
+            continue
+        ele = i
+        size = 0
+        while loopOpen:
+            seen.append(ele)
+            ele = col[ele]
+            size += 1
+            if ele == i:
+                loopOpen = False
+        cycles.append(size)
+        loopOpen = True
+    return tuple(sorted(cycles, reverse=True))
+
+def list_possible_sums(n):
+    if n == 0: return [()]
+    output = []
+    output.append((n,))
+    forming = True
+    while forming:
+        ele = output[len(output) - 1]
+        nele = list(ele)
+        for i in range(len(nele)):
+            pos = len(nele) - i - 1
+            if nele[pos] == 1:
+                continue
+                
+            new = nele[pos] - 1
+            leftover = i + 1
+            nele = nele[:pos] + [new]
+            while leftover > new:
+                nele.append(new)
+                leftover -= new
+                
+            nele.append(leftover)
+            output.append(tuple(nele))
+            break
+
+        if len(nele) == n:
+            forming = False
+    return output
+
+def build_first_column(possibleSum: tuple, n: int):
+    col = [None] * n
+    col[0] = 0
+    pos = 1
+    for cycle in possibleSum:
+        
+        for i in range(cycle):
+            numLeft = cycle - i
+            if numLeft == 1:
+                col[pos] = pos - cycle + 1
+            else:
+                col[pos] = pos + 1
+            pos += 1
+    return tuple(col)
+
+#orientation: 0-tuple is row, 1-tuple is col
+def verify_table(T, orientation: int):
+    for t in T:
+        if t is None:
+            raise TypeError("nice one.")
+    T = tuple(T)
+    if orientation == 1:
+        T = correct_table_orientation(T)
+    for col in T:
+        if col is None:
+            return None
+    #idempotency x*x=x
+    for x in range(0, len(T)):
+        if T[x][x] != x:
+            return False
+
+    #right-invertibility 
+    nums = []
+    for y in range(0, len(T)):
+        for x in range(0, len(T)):
+            nums.append(T[x][y])
+        for k in range(0, len(T)):
+            if k not in nums:
+                return False
+    #this is O(n^3) but its fine because len(T) is small
+    #self-distsributivity (x*y)*z = (x*z)*(y*z)
+    for x in range(0, len(T)):
+        for y in range(0, len(T)):
+            for z in range(0, len(T)):
+                one = T[T[x][y]][z]
+                two_a = T[x][z]
+                two_b = T[y][z]
+                two = T[two_a][two_b]
+                if one != two:
+                    return False
+
+    return True
+
+def get_permutation_with_fixed_point(size: int):
+    output = {}
+    perms = permutations(range(size))
+    for perm in perms:
+        for i in range(size): 
+            if perm[i] == i:
+                if output.get(i) is not None:
+                    temp = output[i]
+                    temp.append(perm)
+                    output[i] = temp
+                else: 
+                    output[i] = [perm]
+    return output
+
+def fill_forced_columns(partialT):
+    #((0,1,2),(2,1,0),None)
+    changing = True
+    while changing:
+        changing = False
+        #partialT has some columns None
+        knownColumns = [i for i in range(len(partialT)) if partialT[i] is not None]
+
+        for i in knownColumns:
+            cola = partialT[i]
+            colai = invert_permutation(cola)
+            
+            for b in range(len(partialT)):
+                t = cola[b]
+
+                if partialT[b] is not None:
+                    colt = conjugate_permutation(cola, partialT[b])
+                    if partialT[t] is None:
+                        partialT[t] = colt
+                        changing = True
+                    elif partialT[t] != colt:
+                        return False
+                            
+                    
+                elif partialT[t] is not None:
+                    colb = conjugate_permutation(colai, partialT[t])
+                    if colb[b] != b:
+                        return False
+                    partialT[b] = colb
+                    changing = True
+                    
+    return True
+
+def find_likely_columns(partialT, i):
+    n = len(partialT)
+    
+    guesses = get_permutation_with_fixed_point(n).get(i)
+
+    knownColumns = [k for k in range(n) if partialT[k] is not None]
+
+    fixesi = [partialT[col] for col in knownColumns if partialT[col][i] == i]
+    if len(fixesi) == 0: return list(guesses)
+    output = []
+    for guess in guesses:
+        valid = True
+        for f in fixesi:
+            if conjugate_permutation(f, guess) != guess:
+                valid = False
+                break
+        if valid:
+            output.append(guess)
+    return output
+
+def find_quandles(partialT, results: list):
+    partialT = partialT.copy()
+    
+    if fill_forced_columns(partialT):
+        hasNone = False
+        for k in partialT:
+            if k is None:
+                hasNone = True
+        if hasNone:
+        #if any(partialT[j] for j in range(len(partialT)) if partialT[j] is None):
+            i = min(j for j in range(len(partialT)) if partialT[j] is None)
+            guesses = find_likely_columns(partialT, i)
+            for guess in guesses:
+                potentialT = partialT.copy()
+                potentialT[i] = guess
+                find_quandles(potentialT, results)
+        
+        elif len(partialT) != 0 and verify_table(partialT, 1):
+            results.append(tuple(partialT))
+    return
+
+def get_element_properties(T):
+    #output is a dictionary with the key ele
+    # and the value (cycle lengths of col, orbit size, columns that fix ele)
+    output = {}
+    table1 = tuple(T)
+    table = correct_table_orientation(table1)
+    orbitTable = {}
+    orbits = get_orbits(table)
+    for orbit in orbits:
+        for o in orbit:
+            orbitTable[o] = orbit
+
+    for i in range(len(table)):
+        output[i] = (get_cycles(table1[i]), len(orbitTable[i]))
+        fixers = tuple(sorted(table1[k][i] == i for k in range(len(table))))
+        output[i] = output[i] + fixers
+    
+    return output
+
+def are_quandles_isomorphic(T1, T2):
+    #o(x7y) = o(x)7o(y)
+    if len(T1) != len(T2):
+        raise ValueError("mistake in 'are_quandles_isomorphic' inputs")
+    props1 = get_element_properties(T1)
+    props2 = get_element_properties(T2)
+
+    if sorted(props1.values()) != sorted(props2.values()):
+        return False
+    renamings = {}
+    for i in range(len(T1)):
+        renamings[i] = [j for j in range(len(T2)) if props1[i] == props2[j]]
+    sigma = [None] * len(T1)
+    used = [False] * len(T1)
+    return build_isomorphism(T1, T2, sigma, renamings, used)
+
+def follow(T1, T2, sigma, renamings, used, a, q):
+    sigma[a] = q
+    used[q] = True
+    added = [a]
+    
+    changing = True
+    while changing:
+        changing = False
+        chosen = [i for i in range(len(T1)) if sigma[i] is not None]
+
+        for x in chosen:
+            for y in chosen:
+                xy = T1[x][y]
+                right = T2[sigma[x]][sigma[y]]
+                if sigma[xy] is None:
+                    if not used[right]:
+                        sigma[xy] = right
+                        used[right] = True
+                        added.append(xy)
+                        changing = True
+                    else:
+                        retrace(sigma, added, used)
+                        return None
+                else:
+                    if sigma[xy] != right:
+                        retrace(sigma, added, used)
+                        return None
+    return added
+
+def retrace(sigma, added, used):
+    for e in added:
+        used[sigma[e]] = False
+        sigma[e] = None
+        
+def build_isomorphism(T1, T2, sigma: list, renamings, used):
+    if None not in sigma:
+        return True
+    else:
+
+        a = next(i for i in range(len(T1)) if sigma[i] is None)
+        
+        if renamings[a]:
+            for q in renamings[a]:
+                if used[q]:
+                    continue
+                added = follow(T1, T2, sigma, renamings, used, a, q)
+                if added is None:
+                    continue
+                if build_isomorphism(T1, T2, sigma, renamings, used):
+                    return True
+                retrace(sigma, added, used)
+        return False
+
+def get_table_invariants(T):
+    orbits = tuple(sorted([len(o) for o in get_orbits(correct_table_orientation(T))]))
+    cycles = []
+    isPermutation = True
+    for i in T:
+        cycles.append(get_cycles(i))
+    cycles = tuple(sorted(cycles))
+    for j in range(len(T)):
+        row = []
+        for i in range(len(T)):
+            row.append(T[i][j])
+        if sorted(row) != list(range(len(T))):
+            isPermutation = False
+    return (orbits, cycles, isPermutation)
+
+def remove_duplicates(tables):
+    reps = {}
+    unique = []
+    for t in tables:
+        tstuff = get_table_invariants(t)
+        reps.setdefault(tstuff, []).append(t)
+    for quandles in reps.values():
+        bases = [quandles[0]]
+        unique.append(bases[0])
+        for quandle in quandles:
+            new = True
+            for base in bases:
+                if are_quandles_isomorphic(base, quandle):
+                    new = False
+                    continue
+            if new:
+                bases.append(quandle)
+                unique.append(quandle)
+    return unique
+
+def generate(n):
+    alltables = []
+
+    for i in list_possible_sums(n - 1):
+        incompleteTable = [None] * n
+        incompleteTable[0] = build_first_column(i, n)
+
+        find_quandles(incompleteTable, alltables)
+
+    prunedlist = remove_duplicates(alltables)
+    output = []
+    for t in prunedlist:
+        output.append(correct_table_orientation(t))
+
+    return output
