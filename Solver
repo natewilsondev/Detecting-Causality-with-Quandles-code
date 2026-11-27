@@ -1,0 +1,117 @@
+%run LinksandQuandles.ipynb
+
+def subquandle_generated(seed, table):
+    eles = set(seed)
+    frontier = list(eles)
+    while len(frontier) != 0:
+        x = frontier.pop()
+        for y in list(eles):
+            newEles = [table[x][y], table[y][x], quandle_inv(table, x, y), quandle_inv(table, y, x)]
+            for z in newEles:
+                if z not in eles:
+                    eles.add(z)
+                    frontier.append(z)
+    return eles
+
+def quandle_inv(table, x, y):
+    for z in range(0, len(table)):
+        if table[z][y] == x:
+            return z
+    print("quandle fails right-invretibility")
+
+def propagate(triples, quandle, toSolve, arcRels, val, seed):
+    assigned = []
+    queue = list(seed)
+    while len(queue) != 0:
+        arc = queue.pop()
+        for ci in arcRels.get(arc, []):
+            o, a, b = triples[ci]
+            hasO = o in val
+            hasA = a in val
+            hasB = b in val
+
+            if hasO and hasA and hasB:
+                if quandle[val[a]][val[o]] != val[b]:
+                    return False, assigned
+            elif hasO and hasA and not hasB:
+                val[b] = quandle[val[a]][val[o]]
+                assigned.append(b)
+                queue.append(b)
+            elif hasO and hasB and not hasA:
+                val[a] = quandle_inv(quandle, val[b], val[o])
+                assigned.append(a)
+                queue.append(a)
+            elif hasA and hasB:
+                cand = toSolve[(val[a], val[b])]
+                if len(cand) == 0:
+                    return False, assigned
+                if len(cand) == 1:
+                    val[o] = cand[0]
+                    assigned.append(o)
+                    queue.append(o)
+    return True, assigned
+
+def backtrack(triples, quandle, toSolve, arcRels, arcs, val, solutions):
+    arc = None
+    for a in range(1, arcs + 1):
+        if a not in val:
+            arc = a
+            break
+    if arc is None:
+        solutions.append(dict(val))
+        return
+
+    for v in range(0, len(quandle)):
+        val[arc] = v
+        ok, assigned = propagate(triples, quandle, toSolve, arcRels, val, [arc])
+        if ok:
+            backtrack(triples, quandle, toSolve, arcRels, arcs, val, solutions)
+        for x in assigned:
+            del val[x]
+        del val[arc]
+
+def solve(triples, quandle, arcs=None):
+    if arcs is None:
+        arcs = max(x for t in triples for x in t)
+
+    toSolve = {}
+    for a in range(0, len(quandle)):
+        for b in range(0, len(quandle)):
+            options = []
+            for y in range(0, len(quandle)):
+                if quandle[a][y] == b:
+                    options.append(y)
+            toSolve[(a, b)] = tuple(options)
+
+    arcRels = {}
+    for ci in range(len(triples)):
+        o, a, b = triples[ci]
+        arcRels.setdefault(o, []).append(ci)
+        arcRels.setdefault(a, []).append(ci)
+        arcRels.setdefault(b, []).append(ci)
+
+    solutions = []
+    val = {}
+    backtrack(triples, quandle, toSolve, arcRels, arcs, val, solutions)
+
+    return solutions
+
+
+def invariant(triples, quandle, arcs=None):
+    sols = solve(triples, quandle, arcs)
+    poly = {}
+    for s in sols:
+        size = len(subquandle_generated(s.values(), quandle))
+        poly[size] = poly.get(size, 0) + 1
+    output = {}
+    for k in sorted(poly):
+        output[k] = poly[k]
+    return len(sols), output
+
+
+def poly_str(poly):
+    if len(poly) == 0: return '0'
+    terms = []
+    for k in sorted(poly):
+        terms.append(str(poly[k]) + "q^" + str(k))
+    return " + ".join(terms)
