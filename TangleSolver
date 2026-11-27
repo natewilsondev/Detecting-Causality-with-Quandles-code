@@ -1,0 +1,208 @@
+%run LinksandQuandles.ipynb
+import time
+from sage.all import *
+
+def symplectic_quandle(n):
+    V = [(a, b) for a in range(n) for b in range(n)]
+    idx = {v: i for i, v in enumerate(V)}
+    T = [[0] * len(V) for _ in V]
+    for i, x in enumerate(V):
+        for j, y in enumerate(V):
+            c = (x[0] * y[1] - x[1] * y[0]) % n
+            T[i][j] = idx[((x[0] + c * y[0]) % n, (x[1] + c * y[1]) % n)]
+    return T
+
+if __name__ == "__main__":
+   for i in range(len(quandles)):
+       q = quandles[i]
+       MB = coloring_matrix(MB_crossings, q, (47,46),(3,27))
+       MAB = coloring_matrix(MA_crossings, q, (47,46),(3,27))
+       characteristics(MB)
+       print(MAB.trace())
+       print((MAB*MB).trace())
+
+from sage.all import matrix, QQ
+
+def build_tables(quandle):
+    n = len(quandle)
+    rinv = [[0] * n for i in range(n)]
+    for y in range(0, n):
+        for x in range(0, n):
+            rinv[quandle[x][y]][y] = x
+    solveOver = {}
+    for a in range(0, n):
+        for b in range(0, n):
+            options = []
+            for y in range(0, n):
+                if quandle[a][y] == b:
+                    options.append(y)
+            solveOver[(a, b)] = tuple(options)
+    return rinv, solveOver
+
+def get_closure(triples, known):
+    known = set(known)
+    changing = True
+    while changing:
+        changing = False
+        for o, a, b in triples:
+            hasO = o in known
+            hasA = a in known
+            hasB = b in known
+            if hasO and hasA and not hasB:
+                known.add(b)
+                changing = True
+            elif hasO and hasB and not hasA:
+                known.add(a)
+                changing = True
+    return known
+
+def branch_order(triples, known=()):
+    arcSet = set()
+    for t in triples:
+        for x in t:
+            arcSet.add(x)
+    arcs = sorted(arcSet)
+    known = get_closure(triples, known)
+    order = []
+    while len(known) < len(arcs):
+        best = None
+        bestKnown = None
+        for a in arcs:
+            if a in known:
+                continue
+            cand = get_closure(triples, known | {a})
+            if bestKnown is None or len(cand) > len(bestKnown):
+                best = a
+                bestKnown = cand
+        order.append(best)
+        known = bestKnown
+    return order
+
+def solver_propagate(info, val, seed):
+    triples = info["triples"]
+    quandle = info["quandle"]
+    assigned = []
+    queue = list(seed)
+    while len(queue) != 0:
+        arc = queue.pop()
+        for ci in info["arcRels"].get(arc, []):
+            o, a, b = triples[ci]
+            hasO = o in val
+            hasA = a in val
+            hasB = b in val
+
+            if hasO and hasA and hasB:
+                if quandle[val[a]][val[o]] != val[b]:
+                    return False, assigned
+            elif hasO and hasA:
+                val[b] = quandle[val[a]][val[o]]
+                assigned.append(b)
+                queue.append(b)
+            elif hasO and hasB:
+                val[a] = info["rinv"][val[b]][val[o]]
+                assigned.append(a)
+                queue.append(a)
+            elif hasA and hasB:
+                cand = info["solveOver"][(val[a], val[b])]
+                if len(cand) == 0:
+                    return False, assigned
+                if len(cand) == 1:
+                    val[o] = cand[0]
+                    assigned.append(o)
+                    queue.append(o)
+    return True, assigned
+
+def solver_branch(info, val, solutions, arc, depth):
+    for v in range(0, len(info["quandle"])):
+        val[arc] = v
+        ok, assigned = solver_propagate(info, val, [arc])
+        if ok:
+            solver_backtrack(info, val, solutions, depth)
+        for x in assigned:
+            del val[x]
+        del val[arc]
+
+def solver_backtrack(info, val, solutions, depth):
+    order = info["order"]
+    while depth < len(order) and order[depth] in val:
+        depth += 1
+    if depth < len(order):
+        solver_branch(info, val, solutions, order[depth], depth + 1)
+        return
+
+    rest = None
+    for a in info["arcs"]:
+        if a not in val:
+            rest = a
+            break
+    if rest is None:
+        solutions.append(dict(val))
+    else:
+        solver_branch(info, val, solutions, rest, depth)
+
+def solver(triples, quandle, n_arcs=None, order=None, fixed=None):
+    rinv, solveOver = build_tables(quandle)
+    if fixed:
+        fixed = dict(fixed)
+    else:
+        fixed = {}
+
+    arcSet = set(fixed)
+    for t in triples:
+        for x in t:
+            arcSet.add(x)
+    arcs = sorted(arcSet)
+    if order is None:
+        order = branch_order(triples, fixed)
+
+    arcRels = {}
+    for ci in range(len(triples)):
+        o, a, b = triples[ci]
+        arcRels.setdefault(o, []).append(ci)
+        arcRels.setdefault(a, []).append(ci)
+        arcRels.setdefault(b, []).append(ci)
+
+    info = {"triples": triples, "quandle": quandle, "rinv": rinv,
+            "solveOver": solveOver, "arcRels": arcRels, "order": order, "arcs": arcs}
+    solutions = []
+    val = dict(fixed)
+
+    if len(fixed) != 0:
+        ok, assigned = solver_propagate(info, val, list(fixed))
+        if not ok:
+            return solutions
+    solver_backtrack(info, val, solutions, 0)
+    return solutions
+
+def relabel(triples):
+    arcSet = set()
+    for t in triples:
+        for a in t:
+            arcSet.add(a)
+    arcs = sorted(arcSet)
+    m = {}
+    for i in range(len(arcs)):
+        m[arcs[i]] = i + 1
+    newTriples = []
+    for o, r, l in triples:
+        newTriples.append((m[o], m[r], m[l]))
+    return newTriples, m, len(arcs)
+
+def coloring_matrix(triples, tangle, inp, out):
+    rc, m, na = relabel(triples)
+    n = len(tangle)
+    M = [[0] * (n * n) for i in range(n * n)]
+    for f in solver(rc, tangle, na):
+        i = f[m[inp[0]]] * n + f[m[inp[1]]]
+        o = f[m[out[0]]] * n + f[m[out[1]]]
+        M[i][o] += 1
+    M = matrix(QQ, M)
+    return M
+
+
+def characteristics(MB):
+    if MB.is_diagonal():
+        print("MB is diagonal")
+
+    print("min polynomial: ", MB.minpoly())
+    print("eigenvalues: ", set(MB.eigenvalues()))
